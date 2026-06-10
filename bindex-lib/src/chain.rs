@@ -7,6 +7,7 @@ use std::{
 use bitcoin::BlockHash;
 use bitcoin::{hashes::Hash, Network};
 use log::*;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 use crate::{client, db, headers, index, Location};
 
@@ -14,6 +15,9 @@ use crate::{client, db, headers, index, Location};
 pub enum Error {
     #[error("client failed: {0}")]
     Client(#[from] client::Error),
+
+    #[error("RPC TLS config failed: {0}")]
+    TlsConfig(#[from] ureq::Error),
 
     #[error("use https://github.com/bitcoin/bitcoin/pull/33657")]
     NotSupported,
@@ -65,6 +69,8 @@ pub struct Config {
     url: String,
     username: Option<String>,
     password: Option<String>,
+    ca_cert_pem: Option<Vec<u8>>,
+    insecure_skip_tls_verify: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -74,8 +80,22 @@ impl std::fmt::Debug for Config {
             .field("url", &self.url)
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field(
+                "ca_cert_pem",
+                &self.ca_cert_pem.as_ref().map(|_| "<provided>"),
+            )
+            .field("insecure_skip_tls_verify", &self.insecure_skip_tls_verify)
             .finish()
     }
+}
+
+#[derive(Debug, Default)]
+pub struct RpcOptions {
+    pub url: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub ca_cert_pem: Option<Vec<u8>>,
+    pub insecure_skip_tls_verify: bool,
 }
 
 struct HeaderChunk {
@@ -168,6 +188,8 @@ impl IndexedChain {
             url: url.into().trim_end_matches('/').to_owned(),
             username: None,
             password: None,
+            ca_cert_pem: None,
+            insecure_skip_tls_verify: false,
         })
     }
 
@@ -185,16 +207,43 @@ impl IndexedChain {
             url: url.into().trim_end_matches('/').to_owned(),
             username: Some(username.into()),
             password: Some(password.into()),
+            ca_cert_pem: None,
+            insecure_skip_tls_verify: false,
+        })
+    }
+
+    /// Open an existing DB, or create if missing, using custom RPC connection options.
+    pub fn open_with_rpc_options(
+        db_dir: impl AsRef<Path>,
+        network: Network,
+        options: RpcOptions,
+    ) -> Result<Self, Error> {
+        let db_path = db_dir.as_ref().to_path_buf().join(network.to_string());
+        Self::from_config(Config {
+            db_path,
+            url: options.url.trim_end_matches('/').to_owned(),
+            username: options.username,
+            password: options.password,
+            ca_cert_pem: options.ca_cert_pem,
+            insecure_skip_tls_verify: options.insecure_skip_tls_verify,
         })
     }
 
     fn from_config(config: Config) -> Result<Self, Error> {
         info!("index: {:?}", config);
-        let agent = ureq::Agent::new_with_config(
-            ureq::config::Config::builder()
-                .max_response_header_size(usize::MAX) // Disabled as a workaround
-                .build(),
-        );
+        let mut agent_config = ureq::config::Config::builder().max_response_header_size(usize::MAX); // Disabled as a workaround
+        if config.ca_cert_pem.is_some() || config.insecure_skip_tls_verify {
+            let mut tls_config = TlsConfig::builder();
+            if let Some(ca_cert_pem) = config.ca_cert_pem.as_deref() {
+                let cert = Certificate::from_pem(ca_cert_pem)?;
+                tls_config = tls_config.root_certs(RootCerts::new_with_certs(&[cert]));
+            }
+            if config.insecure_skip_tls_verify {
+                tls_config = tls_config.disable_verification(true);
+            }
+            agent_config = agent_config.tls_config(tls_config.build());
+        }
+        let agent = ureq::Agent::new_with_config(agent_config.build());
         let mut client = client::Client::new(agent, config.url);
         if let (Some(username), Some(password)) = (config.username, config.password) {
             client = client.with_basic_auth(username, password);
@@ -441,6 +490,8 @@ mod tests {
             url: format!("http://{}", node.params.rpc_socket),
             username: None,
             password: None,
+            ca_cert_pem: None,
+            insecure_skip_tls_verify: false,
         };
         let mut chain = IndexedChain::from_config(config).unwrap();
         let stats = chain.sync(1000).unwrap();

@@ -1,6 +1,6 @@
 use bindex::{
     bitcoin::{self, consensus::deserialize, hashes::Hash, Network, Txid},
-    cache, IndexedChain,
+    cache, IndexedChain, RpcOptions,
 };
 use chrono::{TimeZone, Utc};
 use clap::{Parser, ValueEnum};
@@ -211,6 +211,14 @@ struct Args {
     #[arg(long = "rpc-password")]
     rpc_password: Option<String>,
 
+    /// PEM certificate authority file to trust for HTTPS RPC
+    #[arg(long = "rpc-ca-cert")]
+    rpc_ca_cert: Option<PathBuf>,
+
+    /// Disable HTTPS certificate verification for RPC connections
+    #[arg(long = "rpc-insecure-skip-tls-verify", default_value_t = false)]
+    rpc_insecure_skip_tls_verify: bool,
+
     /// Exit after one sync is over
     #[arg(short = '1', long = "sync-once", default_value_t = false)]
     sync_once: bool,
@@ -242,21 +250,39 @@ fn run() -> Result<()> {
     env_logger::builder().format_timestamp_micros().init();
 
     let network = args.network.into();
-    let mut chain = match (
-        args.rpc_url.as_deref(),
-        args.rpc_user.as_deref(),
-        args.rpc_password.as_deref(),
-    ) {
-        (Some(url), Some(username), Some(password)) => {
-            IndexedChain::open_with_rpc_auth(&args.db_path, network, url, username, password)?
-        }
-        (Some(url), None, None) => IndexedChain::open_with_url(&args.db_path, network, url)?,
-        (_, Some(_), None) => return Err("--rpc-password is required with --rpc-user".into()),
-        (_, None, Some(_)) => return Err("--rpc-user is required with --rpc-password".into()),
-        (None, Some(_), Some(_)) => {
-            return Err("--rpc-url is required with RPC credentials".into());
-        }
-        (None, None, None) => IndexedChain::open(&args.db_path, network)?,
+    if args.rpc_user.is_some() && args.rpc_password.is_none() {
+        return Err("--rpc-password is required with --rpc-user".into());
+    }
+    if args.rpc_user.is_none() && args.rpc_password.is_some() {
+        return Err("--rpc-user is required with --rpc-password".into());
+    }
+    if args.rpc_ca_cert.is_some() && args.rpc_insecure_skip_tls_verify {
+        return Err("--rpc-ca-cert cannot be used with --rpc-insecure-skip-tls-verify".into());
+    }
+    if args.rpc_url.is_none()
+        && (args.rpc_user.is_some()
+            || args.rpc_password.is_some()
+            || args.rpc_ca_cert.is_some()
+            || args.rpc_insecure_skip_tls_verify)
+    {
+        return Err("--rpc-url is required with RPC connection options".into());
+    }
+
+    let mut chain = if let Some(url) = args.rpc_url.clone() {
+        let ca_cert_pem = args.rpc_ca_cert.clone().map(std::fs::read).transpose()?;
+        IndexedChain::open_with_rpc_options(
+            &args.db_path,
+            network,
+            RpcOptions {
+                url,
+                username: args.rpc_user.clone(),
+                password: args.rpc_password.clone(),
+                ca_cert_pem,
+                insecure_skip_tls_verify: args.rpc_insecure_skip_tls_verify,
+            },
+        )?
+    } else {
+        IndexedChain::open(&args.db_path, network)?
     };
     let mut tip = chain.headers().tip_hash();
 

@@ -22,6 +22,19 @@ bindex-cli --db-path ./db \
   --rpc-password mypassword
 ```
 
+For HTTPS endpoints using a private CA, pass the CA certificate:
+
+```sh
+bindex-cli --db-path ./db \
+  --rpc-url https://node.example.com:8332 \
+  --rpc-user myuser \
+  --rpc-password mypassword \
+  --rpc-ca-cert ./ca.pem
+```
+
+For local lab setups only, certificate verification can be disabled with
+`--rpc-insecure-skip-tls-verify`.
+
 Bitcoin Core must be started with REST support enabled:
 
 ```ini
