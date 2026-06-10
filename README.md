@@ -10,3 +10,20 @@ Bitcoin Core 31 is required for efficient indexing and querying.
 ## Usage
 
 [![asciicast](https://asciinema.org/a/yFjcbagORZNMtoOPikw0kUlC9.svg)](https://asciinema.org/a/yFjcbagORZNMtoOPikw0kUlC9)
+
+By default, `bindex-cli` connects to Bitcoin Core on localhost using the default
+RPC/REST port for the selected network. To connect to a remote node, pass the
+Bitcoin Core HTTP base URL and, if required, RPC credentials:
+
+```sh
+bindex-cli --db-path ./db \
+  --rpc-url http://node.example.com:8332 \
+  --rpc-user myuser \
+  --rpc-password mypassword
+```
+
+Bitcoin Core must be started with REST support enabled:
+
+```ini
+rest=1
+```

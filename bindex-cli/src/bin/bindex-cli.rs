@@ -199,6 +199,18 @@ struct Args {
     #[arg(short = 'c', long = "cache")]
     cache_file: Option<PathBuf>,
 
+    /// Bitcoin Core HTTP base URL, including scheme and port
+    #[arg(long = "rpc-url")]
+    rpc_url: Option<String>,
+
+    /// Bitcoin Core RPC username for HTTP Basic Auth
+    #[arg(long = "rpc-user", alias = "rpc-username")]
+    rpc_user: Option<String>,
+
+    /// Bitcoin Core RPC password for HTTP Basic Auth
+    #[arg(long = "rpc-password")]
+    rpc_password: Option<String>,
+
     /// Exit after one sync is over
     #[arg(short = '1', long = "sync-once", default_value_t = false)]
     sync_once: bool,
@@ -229,7 +241,23 @@ fn run() -> Result<()> {
     let args = Args::parse();
     env_logger::builder().format_timestamp_micros().init();
 
-    let mut chain = IndexedChain::open(&args.db_path, args.network.into())?;
+    let network = args.network.into();
+    let mut chain = match (
+        args.rpc_url.as_deref(),
+        args.rpc_user.as_deref(),
+        args.rpc_password.as_deref(),
+    ) {
+        (Some(url), Some(username), Some(password)) => {
+            IndexedChain::open_with_rpc_auth(&args.db_path, network, url, username, password)?
+        }
+        (Some(url), None, None) => IndexedChain::open_with_url(&args.db_path, network, url)?,
+        (_, Some(_), None) => return Err("--rpc-password is required with --rpc-user".into()),
+        (_, None, Some(_)) => return Err("--rpc-user is required with --rpc-password".into()),
+        (None, Some(_), Some(_)) => {
+            return Err("--rpc-url is required with RPC credentials".into());
+        }
+        (None, None, None) => IndexedChain::open(&args.db_path, network)?,
+    };
     let mut tip = chain.headers().tip_hash();
 
     let cache_db = rusqlite::Connection::open(Path::new(match args.cache_file {

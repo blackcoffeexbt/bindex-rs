@@ -1,5 +1,6 @@
 use std::{io::ErrorKind, time::Duration};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use bitcoin::{
     block::Header,
     consensus::{deserialize, Decodable},
@@ -24,6 +25,7 @@ pub enum Error {
 pub struct Client {
     agent: ureq::Agent,
     url: String,
+    authorization: Option<String>,
 }
 
 impl Client {
@@ -31,15 +33,29 @@ impl Client {
         Self {
             agent,
             url: url.into(),
+            authorization: None,
         }
+    }
+
+    pub fn with_basic_auth<T: Into<String>, U: Into<String>>(
+        mut self,
+        username: T,
+        password: U,
+    ) -> Self {
+        let credentials = format!("{}:{}", username.into(), password.into());
+        self.authorization = Some(format!("Basic {}", STANDARD.encode(credentials)));
+        self
     }
 
     fn get_bytes(&self, url: &str) -> Result<Vec<u8>, Error> {
         let mut iter = 0;
         let err = loop {
             iter += 1;
-            let req = self.agent.get(url);
-            debug!("=> {:?}", req);
+            let mut req = self.agent.get(url);
+            if let Some(authorization) = self.authorization.as_deref() {
+                req = req.header("Authorization", authorization);
+            }
+            debug!("=> GET {}", url);
             let res = req.call();
             debug!("<= {:?}", res);
             let err = match res {

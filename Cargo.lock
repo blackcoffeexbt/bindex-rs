@@ -111,6 +111,7 @@ checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
 name = "bindex"
 version = "0.1.1"
 dependencies = [
+ "base64 0.22.1",
  "bitcoin",
  "bitcoin_slices",
  "corepc-node",

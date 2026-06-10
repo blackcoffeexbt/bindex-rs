@@ -60,10 +60,22 @@ pub struct IndexedChain {
     store: db::DB,
 }
 
-#[derive(Debug)]
 pub struct Config {
     db_path: PathBuf,
     url: String,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("db_path", &self.db_path)
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 struct HeaderChunk {
@@ -140,9 +152,40 @@ impl IndexedChain {
     /// Open an existing DB, or create if missing.
     /// Use binary format REST API for fetching the data from bitcoind.
     pub fn open(db_dir: impl AsRef<Path>, network: Network) -> Result<Self, Error> {
-        let db_path = db_dir.as_ref().to_path_buf().join(network.to_string());
         let url = format!("http://localhost:{}", default_rpc_port(network));
-        Self::from_config(Config { db_path, url })
+        Self::open_with_url(db_dir, network, url)
+    }
+
+    /// Open an existing DB, or create if missing, using a custom bitcoind URL.
+    pub fn open_with_url(
+        db_dir: impl AsRef<Path>,
+        network: Network,
+        url: impl Into<String>,
+    ) -> Result<Self, Error> {
+        let db_path = db_dir.as_ref().to_path_buf().join(network.to_string());
+        Self::from_config(Config {
+            db_path,
+            url: url.into().trim_end_matches('/').to_owned(),
+            username: None,
+            password: None,
+        })
+    }
+
+    /// Open an existing DB, or create if missing, using HTTP Basic Auth.
+    pub fn open_with_rpc_auth(
+        db_dir: impl AsRef<Path>,
+        network: Network,
+        url: impl Into<String>,
+        username: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Result<Self, Error> {
+        let db_path = db_dir.as_ref().to_path_buf().join(network.to_string());
+        Self::from_config(Config {
+            db_path,
+            url: url.into().trim_end_matches('/').to_owned(),
+            username: Some(username.into()),
+            password: Some(password.into()),
+        })
     }
 
     fn from_config(config: Config) -> Result<Self, Error> {
@@ -152,7 +195,10 @@ impl IndexedChain {
                 .max_response_header_size(usize::MAX) // Disabled as a workaround
                 .build(),
         );
-        let client = client::Client::new(agent, config.url);
+        let mut client = client::Client::new(agent, config.url);
+        if let (Some(username), Some(password)) = (config.username, config.password) {
+            client = client.with_basic_auth(username, password);
+        }
         let genesis_hash = client.get_blockhash_by_height(0)?;
         let genesis_block = client.get_block_bytes(genesis_hash)?;
 
@@ -393,6 +439,8 @@ mod tests {
         let config = Config {
             db_path: dir.path().to_path_buf(),
             url: format!("http://{}", node.params.rpc_socket),
+            username: None,
+            password: None,
         };
         let mut chain = IndexedChain::from_config(config).unwrap();
         let stats = chain.sync(1000).unwrap();
